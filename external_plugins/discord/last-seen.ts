@@ -13,13 +13,26 @@ export type LastSeen = {
 export async function loadLastSeen(path: string): Promise<LastSeen> {
   try {
     const raw = await readFile(path, 'utf-8')
-    return JSON.parse(raw) as LastSeen
+    const parsed = JSON.parse(raw)
+    if (
+      parsed &&
+      typeof parsed === 'object' &&
+      'channels' in parsed &&
+      parsed.channels !== null &&
+      typeof parsed.channels === 'object' &&
+      !Array.isArray(parsed.channels)
+    ) {
+      return parsed as LastSeen
+    }
+    process.stderr.write(`discord: last_seen.json schema mismatch, starting fresh\n`)
+    return { channels: {} }
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code
     if (code === 'ENOENT') {
       return { channels: {} }
     }
-    throw err
+    process.stderr.write(`discord: last_seen.json corrupted (${(err as Error).message}), starting fresh\n`)
+    return { channels: {} }
   }
 }
 

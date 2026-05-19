@@ -54,3 +54,23 @@ describe('saveLastSeen', () => {
     expect(written).toEqual(data)
   })
 })
+
+describe('loadLastSeen 破損リカバリ', () => {
+  test('不正な JSON の場合は空 channels を返す（warn ログを stderr に出す）', async () => {
+    await writeFile(lastSeenPath, '{ this is not valid json')
+    const result = await loadLastSeen(lastSeenPath)
+    expect(result).toEqual({ channels: {} })
+  })
+
+  test('JSON だが期待スキーマでない場合も空 channels を返す', async () => {
+    await writeFile(lastSeenPath, JSON.stringify({ wrong: 'shape' }))
+    const result = await loadLastSeen(lastSeenPath)
+    expect(result).toEqual({ channels: {} })
+  })
+
+  test('channels が object 以外の場合も空 channels を返す', async () => {
+    await writeFile(lastSeenPath, JSON.stringify({ channels: 'not an object' }))
+    const result = await loadLastSeen(lastSeenPath)
+    expect(result).toEqual({ channels: {} })
+  })
+})
