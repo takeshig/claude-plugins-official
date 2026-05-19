@@ -943,8 +943,56 @@ async function handleInbound(msg: Message): Promise<void> {
   })
 }
 
-client.once('ready', c => {
+// === Gap recovery functions (fork addition) ===
+async function initializeUnknownChannel(channelId: string): Promise<void> {
+  if (lastSeen.channels[channelId]) return
+  try {
+    const ch = await client.channels.fetch(channelId)
+    if (!ch || !ch.isTextBased()) return
+    const fetched = await ch.messages.fetch({ limit: 1 })
+    const m = fetched.first()
+    lastSeen.channels[channelId] = {
+      last_seen_id: m ? m.id : '0',
+      last_seen_ts: new Date().toISOString(),
+    }
+    persistLastSeen?.(lastSeen)
+    process.stderr.write(
+      `discord: initialized unknown channel ${channelId} at message ${lastSeen.channels[channelId].last_seen_id}\n`,
+    )
+  } catch (err) {
+    process.stderr.write(`discord: initializeUnknownChannel(${channelId}) failed: ${err}\n`)
+  }
+}
+
+async function initializeAllUnknownChannels(): Promise<void> {
+  for (const id of knownChannelIds) {
+    if (!lastSeen.channels[id]) {
+      await initializeUnknownChannel(id)
+    }
+  }
+}
+
+async function runGapRecovery(): Promise<void> {
+  // T8 で本実装。今は stub。
+  process.stderr.write(`discord: runGapRecovery() stub — to be implemented in next task\n`)
+}
+
+client.on('ready', async c => {
   process.stderr.write(`discord channel: gateway connected as ${c.user.tag}\n`)
+  if (recovering) return
+  recovering = true
+  try {
+    if (isFirstReady) {
+      isFirstReady = false
+      await initializeAllUnknownChannels()
+    } else {
+      await runGapRecovery()
+    }
+  } catch (err) {
+    process.stderr.write(`discord: ready handler failed: ${err}\n`)
+  } finally {
+    recovering = false
+  }
 })
 
 // === Initialize last_seen state and known channel set (fork addition) ===
