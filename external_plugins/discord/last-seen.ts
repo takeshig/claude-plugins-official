@@ -69,12 +69,17 @@ export function createDebouncedSaver(path: string, delayMs: number): DebouncedSa
   }) as DebouncedSaver
 
   fn.flush = async () => {
-    if (timer) {
-      clearTimeout(timer)
-      timer = null
+    // flush 中に saver() が呼ばれて新たな pending/timer が立つケースに備え、
+    // 上限付きで catch-up する。
+    for (let i = 0; i < 5; i++) {
+      if (timer) {
+        clearTimeout(timer)
+        timer = null
+      }
+      if (writing) await writing
+      if (!pending) break
+      await doWrite()
     }
-    if (pending) await doWrite()
-    if (writing) await writing
   }
 
   return fn
