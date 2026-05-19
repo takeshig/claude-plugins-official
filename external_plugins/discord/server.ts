@@ -76,13 +76,20 @@ function stopAllTyping(): void {
 
 
 let shuttingDown = false
+const SHUTDOWN_DESTROY_TIMEOUT_MS = 3000
 async function gracefulShutdown(): Promise<void> {
   if (shuttingDown) return
   shuttingDown = true
   try {
     stopAllTyping()
     if (persistLastSeen) await persistLastSeen.flush()
-    await client.destroy()
+    // client.destroy() が gateway 応答待ちでハングするケースに備えタイムアウト付き
+    await Promise.race([
+      client.destroy(),
+      new Promise<void>((_, reject) =>
+        setTimeout(() => reject(new Error('client.destroy() timeout')), SHUTDOWN_DESTROY_TIMEOUT_MS),
+      ),
+    ])
   } catch (err) {
     process.stderr.write(`discord: graceful shutdown error: ${err}\n`)
   }
