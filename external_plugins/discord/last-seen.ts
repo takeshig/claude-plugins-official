@@ -31,7 +31,7 @@ export async function loadLastSeen(path: string): Promise<LastSeen> {
     if (code === 'ENOENT') {
       return { channels: {} }
     }
-    process.stderr.write(`discord: last_seen.json corrupted (${(err as Error).message}), starting fresh\n`)
+    process.stderr.write(`discord: last_seen.json read failed (code=${code ?? 'parse'}, ${(err as Error).message}), starting fresh\n`)
     return { channels: {} }
   }
 }
