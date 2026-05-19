@@ -34,6 +34,48 @@ import { readFileSync, writeFileSync, mkdirSync, readdirSync, rmSync, statSync, 
 import { homedir } from 'os'
 import { join, sep } from 'path'
 
+// === Typing indicator management (fork addition) ===
+const TYPING_INTERVAL_MS = 8000
+const TYPING_MAX_DURATION_MS = 5 * 60_000
+const typingIntervals = new Map<string, ReturnType<typeof setInterval>>()
+const typingMaxTimers = new Map<string, ReturnType<typeof setTimeout>>()
+
+function startTyping(channel: { id: string; sendTyping?: () => Promise<unknown> }): void {
+  if (typeof channel.sendTyping !== 'function') return
+  const chId = channel.id
+  stopTyping(chId)
+  void channel.sendTyping().catch(() => {})
+  const interval = setInterval(() => {
+    void channel.sendTyping!().catch(() => {})
+  }, TYPING_INTERVAL_MS)
+  typingIntervals.set(chId, interval)
+  const maxTimer = setTimeout(() => stopTyping(chId), TYPING_MAX_DURATION_MS)
+  typingMaxTimers.set(chId, maxTimer)
+}
+
+function stopTyping(channelId: string): void {
+  const interval = typingIntervals.get(channelId)
+  if (interval) {
+    clearInterval(interval)
+    typingIntervals.delete(channelId)
+  }
+  const maxTimer = typingMaxTimers.get(channelId)
+  if (maxTimer) {
+    clearTimeout(maxTimer)
+    typingMaxTimers.delete(channelId)
+  }
+}
+
+function stopAllTyping(): void {
+  for (const t of typingIntervals.values()) clearInterval(t)
+  for (const t of typingMaxTimers.values()) clearTimeout(t)
+  typingIntervals.clear()
+  typingMaxTimers.clear()
+}
+
+process.on('SIGINT', () => { stopAllTyping(); process.exit(0) })
+process.on('SIGTERM', () => { stopAllTyping(); process.exit(0) })
+
 const STATE_DIR = process.env.DISCORD_STATE_DIR ?? join(homedir(), '.claude', 'channels', 'discord')
 const ACCESS_FILE = join(STATE_DIR, 'access.json')
 const APPROVED_DIR = join(STATE_DIR, 'approved')
@@ -604,55 +646,59 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
     switch (req.params.name) {
       case 'reply': {
         const chat_id = args.chat_id as string
-        const text = args.text as string
-        const reply_to = args.reply_to as string | undefined
-        const files = (args.files as string[] | undefined) ?? []
-
-        const ch = await fetchAllowedChannel(chat_id)
-        if (!('send' in ch)) throw new Error('channel is not sendable')
-
-        for (const f of files) {
-          assertSendable(f)
-          const st = statSync(f)
-          if (st.size > MAX_ATTACHMENT_BYTES) {
-            throw new Error(`file too large: ${f} (${(st.size / 1024 / 1024).toFixed(1)}MB, max 25MB)`)
-          }
-        }
-        if (files.length > 10) throw new Error('Discord allows max 10 attachments per message')
-
-        const access = loadAccess()
-        const limit = Math.max(1, Math.min(access.textChunkLimit ?? MAX_CHUNK_LIMIT, MAX_CHUNK_LIMIT))
-        const mode = access.chunkMode ?? 'length'
-        const replyMode = access.replyToMode ?? 'first'
-        const chunks = chunk(text, limit, mode)
-        const sentIds: string[] = []
-
         try {
-          for (let i = 0; i < chunks.length; i++) {
-            const shouldReplyTo =
-              reply_to != null &&
-              replyMode !== 'off' &&
-              (replyMode === 'all' || i === 0)
-            const sent = await ch.send({
-              content: chunks[i],
-              ...(i === 0 && files.length > 0 ? { files } : {}),
-              ...(shouldReplyTo
-                ? { reply: { messageReference: reply_to, failIfNotExists: false } }
-                : {}),
-            })
-            noteSent(sent.id)
-            sentIds.push(sent.id)
-          }
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err)
-          throw new Error(`reply failed after ${sentIds.length} of ${chunks.length} chunk(s) sent: ${msg}`)
-        }
+          const text = args.text as string
+          const reply_to = args.reply_to as string | undefined
+          const files = (args.files as string[] | undefined) ?? []
 
-        const result =
-          sentIds.length === 1
-            ? `sent (id: ${sentIds[0]})`
-            : `sent ${sentIds.length} parts (ids: ${sentIds.join(', ')})`
-        return { content: [{ type: 'text', text: result }] }
+          const ch = await fetchAllowedChannel(chat_id)
+          if (!('send' in ch)) throw new Error('channel is not sendable')
+
+          for (const f of files) {
+            assertSendable(f)
+            const st = statSync(f)
+            if (st.size > MAX_ATTACHMENT_BYTES) {
+              throw new Error(`file too large: ${f} (${(st.size / 1024 / 1024).toFixed(1)}MB, max 25MB)`)
+            }
+          }
+          if (files.length > 10) throw new Error('Discord allows max 10 attachments per message')
+
+          const access = loadAccess()
+          const limit = Math.max(1, Math.min(access.textChunkLimit ?? MAX_CHUNK_LIMIT, MAX_CHUNK_LIMIT))
+          const mode = access.chunkMode ?? 'length'
+          const replyMode = access.replyToMode ?? 'first'
+          const chunks = chunk(text, limit, mode)
+          const sentIds: string[] = []
+
+          try {
+            for (let i = 0; i < chunks.length; i++) {
+              const shouldReplyTo =
+                reply_to != null &&
+                replyMode !== 'off' &&
+                (replyMode === 'all' || i === 0)
+              const sent = await ch.send({
+                content: chunks[i],
+                ...(i === 0 && files.length > 0 ? { files } : {}),
+                ...(shouldReplyTo
+                  ? { reply: { messageReference: reply_to, failIfNotExists: false } }
+                  : {}),
+              })
+              noteSent(sent.id)
+              sentIds.push(sent.id)
+            }
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err)
+            throw new Error(`reply failed after ${sentIds.length} of ${chunks.length} chunk(s) sent: ${msg}`)
+          }
+
+          const result =
+            sentIds.length === 1
+              ? `sent (id: ${sentIds[0]})`
+              : `sent ${sentIds.length} parts (ids: ${sentIds.join(', ')})`
+          return { content: [{ type: 'text', text: result }] }
+        } finally {
+          stopTyping(chat_id)
+        }
       }
       case 'fetch_messages': {
         const ch = await fetchAllowedChannel(args.channel as string)
@@ -848,10 +894,8 @@ async function handleInbound(msg: Message): Promise<void> {
     return
   }
 
-  // Typing indicator — signals "processing" until we reply (or ~10s elapses).
-  if ('sendTyping' in msg.channel) {
-    void msg.channel.sendTyping().catch(() => {})
-  }
+  // Typing indicator — signals "processing" until we reply (fork: continuous via setInterval).
+  startTyping(msg.channel as { id: string; sendTyping?: () => Promise<unknown> })
 
   // Ack reaction — lets the user know we're processing. Fire-and-forget.
   const access = result.access
