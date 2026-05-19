@@ -64,5 +64,7 @@ git push -f origin feature/discord-resilience
 ## 上流 PR 状態
 保留中（Channel が Research preview のため様子見）。
 
+PR を出す際は、`server.ts` の fork 追加コメント (`// === ... (fork addition) ===` 等) と handleInbound 内の日本語コメントを英訳する必要あり。
+
 ## ユニットテスト
 - `bun test external_plugins/discord/last-seen.test.ts` で 9 件 pass

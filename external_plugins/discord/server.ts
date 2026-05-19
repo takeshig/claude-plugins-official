@@ -896,16 +896,21 @@ async function handleInbound(msg: Message): Promise<void> {
   // === Last-seen 更新（gap recovery 用、fork 追加）===
   // gate() を通過したメッセージは処理対象として last_seen に記録。
   // drop / pair は早期 return しているのでここには来ない。
-  const isNewChannel = !lastSeen.channels[chat_id]
-  lastSeen.channels[chat_id] = {
-    last_seen_id: msg.id,
-    last_seen_ts: new Date().toISOString(),
+  // Discord snowflake は単調増加なので、既存より小さい ID は上書きしない
+  // （gap recovery 処理中に live messageCreate が割り込んだ場合の巻き戻り防止）。
+  const existing = lastSeen.channels[chat_id]
+  const isNewChannel = !existing
+  if (isNewChannel || BigInt(msg.id) > BigInt(existing.last_seen_id)) {
+    lastSeen.channels[chat_id] = {
+      last_seen_id: msg.id,
+      last_seen_ts: new Date().toISOString(),
+    }
+    if (isNewChannel) {
+      knownChannelIds.add(chat_id)
+      process.stderr.write(`discord: learned new channel ${chat_id}\n`)
+    }
+    persistLastSeen?.(lastSeen)
   }
-  if (isNewChannel) {
-    knownChannelIds.add(chat_id)
-    process.stderr.write(`discord: learned new channel ${chat_id}\n`)
-  }
-  persistLastSeen?.(lastSeen)
 
   if (msg.channel.type === ChannelType.DM) {
     dmChannelUsers.set(chat_id, msg.author.id)
