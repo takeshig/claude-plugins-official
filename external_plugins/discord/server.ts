@@ -983,8 +983,8 @@ client.on('ready', async c => {
   recovering = true
   try {
     if (isFirstReady) {
-      isFirstReady = false
       await initializeAllUnknownChannels()
+      isFirstReady = false
     } else {
       await runGapRecovery()
     }
