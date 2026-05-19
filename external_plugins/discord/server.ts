@@ -33,6 +33,7 @@ import { randomBytes } from 'crypto'
 import { readFileSync, writeFileSync, mkdirSync, readdirSync, rmSync, statSync, renameSync, realpathSync, chmodSync } from 'fs'
 import { homedir } from 'os'
 import { join, sep } from 'path'
+import { loadLastSeen, createDebouncedSaver, type LastSeen } from './last-seen'
 
 // === Typing indicator management (fork addition) ===
 const TYPING_INTERVAL_MS = 8000
@@ -80,6 +81,14 @@ const STATE_DIR = process.env.DISCORD_STATE_DIR ?? join(homedir(), '.claude', 'c
 const ACCESS_FILE = join(STATE_DIR, 'access.json')
 const APPROVED_DIR = join(STATE_DIR, 'approved')
 const ENV_FILE = join(STATE_DIR, '.env')
+
+// === Last-seen / gap recovery state (fork addition) ===
+const LAST_SEEN_PATH = join(STATE_DIR, 'last_seen.json')
+let lastSeen: LastSeen = { channels: {} }
+let persistLastSeen: ReturnType<typeof createDebouncedSaver> | undefined
+let isFirstReady = true
+let recovering = false
+const knownChannelIds = new Set<string>()
 
 // Load ~/.claude/channels/discord/.env into process.env. Real env wins.
 // Plugin-spawned servers don't get an env block — this is where the token lives.
@@ -937,6 +946,18 @@ async function handleInbound(msg: Message): Promise<void> {
 client.once('ready', c => {
   process.stderr.write(`discord channel: gateway connected as ${c.user.tag}\n`)
 })
+
+// === Initialize last_seen state and known channel set (fork addition) ===
+lastSeen = await loadLastSeen(LAST_SEEN_PATH)
+persistLastSeen = createDebouncedSaver(LAST_SEEN_PATH, 1000)
+{
+  const initialAccess = loadAccess()
+  for (const id of Object.keys(initialAccess.groups)) knownChannelIds.add(id)
+}
+for (const id of Object.keys(lastSeen.channels)) knownChannelIds.add(id)
+process.stderr.write(
+  `discord: loaded ${Object.keys(lastSeen.channels).length} known channel states, ${knownChannelIds.size} known channel(s)\n`,
+)
 
 client.login(TOKEN).catch(err => {
   process.stderr.write(`discord channel: login failed: ${err}\n`)
