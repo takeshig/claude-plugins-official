@@ -986,16 +986,15 @@ async function runGapRecovery(): Promise<void> {
       const ordered = [...fetched.values()].reverse()
       process.stderr.write(`discord: gap recovery for channel ${chId}: ${ordered.length} messages\n`)
       for (const m of ordered) {
+        // gap recovery では messageCreate の bot フィルタを通らないため、ここで弾く
+        if (m.author.bot) continue
         await handleInbound(m)
       }
       if (fetched.size === 100) {
-        try {
-          if ('send' in ch && typeof ch.send === 'function') {
-            await ch.send('⚠️ 切断中のメッセージが100件超ありました。最新100件のみ処理しました。')
-          }
-        } catch (err) {
-          process.stderr.write(`discord: gap recovery overflow notice failed: ${err}\n`)
-        }
+        // 警告は stderr のみ（public ch.send にすると channel 参加者全員に見えるため）
+        process.stderr.write(
+          `discord: gap recovery overflow on channel ${chId} — 100+ messages missed during disconnect, only latest 100 processed\n`,
+        )
       }
     } catch (err) {
       process.stderr.write(`discord: gap recovery for ${chId} failed: ${err}\n`)
