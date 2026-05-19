@@ -2,7 +2,7 @@ import { describe, expect, test, beforeEach, afterEach } from 'bun:test'
 import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { loadLastSeen, saveLastSeen, type LastSeen } from './last-seen'
+import { loadLastSeen, saveLastSeen, createDebouncedSaver, type LastSeen } from './last-seen'
 
 let tmpDir: string
 let lastSeenPath: string
@@ -72,5 +72,43 @@ describe('loadLastSeen 破損リカバリ', () => {
     await writeFile(lastSeenPath, JSON.stringify({ channels: 'not an object' }))
     const result = await loadLastSeen(lastSeenPath)
     expect(result).toEqual({ channels: {} })
+  })
+})
+
+describe('createDebouncedSaver', () => {
+  test('複数 update を debounce してまとめて 1 回書き込む', async () => {
+    const saver = createDebouncedSaver(lastSeenPath, 50)
+    const state: LastSeen = { channels: {} }
+
+    state.channels['ch1'] = { last_seen_id: '111', last_seen_ts: 't1' }
+    saver(state)
+    state.channels['ch1'] = { last_seen_id: '222', last_seen_ts: 't2' }
+    saver(state)
+    state.channels['ch1'] = { last_seen_id: '333', last_seen_ts: 't3' }
+    saver(state)
+
+    // debounce 期間中はまだ書かれていない
+    await new Promise(r => setTimeout(r, 10))
+    let exists = true
+    try {
+      await readFile(lastSeenPath, 'utf-8')
+    } catch {
+      exists = false
+    }
+    expect(exists).toBe(false)
+
+    // debounce 経過後に最終値が書き込まれる
+    await new Promise(r => setTimeout(r, 100))
+    const written = JSON.parse(await readFile(lastSeenPath, 'utf-8'))
+    expect(written.channels.ch1.last_seen_id).toBe('333')
+  })
+
+  test('flush で即時書き込みできる', async () => {
+    const saver = createDebouncedSaver(lastSeenPath, 1000)
+    const state: LastSeen = { channels: { ch1: { last_seen_id: '999', last_seen_ts: 't' } } }
+    saver(state)
+    await saver.flush()
+    const written = JSON.parse(await readFile(lastSeenPath, 'utf-8'))
+    expect(written.channels.ch1.last_seen_id).toBe('999')
   })
 })

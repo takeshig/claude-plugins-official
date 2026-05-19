@@ -40,3 +40,42 @@ export async function saveLastSeen(path: string, data: LastSeen): Promise<void> 
   await mkdir(dirname(path), { recursive: true })
   await writeFile(path, JSON.stringify(data, null, 2), 'utf-8')
 }
+
+export type DebouncedSaver = ((data: LastSeen) => void) & {
+  flush: () => Promise<void>
+}
+
+export function createDebouncedSaver(path: string, delayMs: number): DebouncedSaver {
+  let timer: ReturnType<typeof setTimeout> | null = null
+  let pending: LastSeen | null = null
+  let writing: Promise<void> | null = null
+
+  const doWrite = async () => {
+    if (!pending) return
+    const data = pending
+    pending = null
+    timer = null
+    writing = saveLastSeen(path, data).catch(err => {
+      process.stderr.write(`discord: failed to save last_seen.json: ${err}\n`)
+    })
+    await writing
+    writing = null
+  }
+
+  const fn = ((data: LastSeen) => {
+    pending = data
+    if (timer) clearTimeout(timer)
+    timer = setTimeout(() => { void doWrite() }, delayMs)
+  }) as DebouncedSaver
+
+  fn.flush = async () => {
+    if (timer) {
+      clearTimeout(timer)
+      timer = null
+    }
+    if (pending) await doWrite()
+    if (writing) await writing
+  }
+
+  return fn
+}
