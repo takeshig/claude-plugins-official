@@ -74,8 +74,23 @@ function stopAllTyping(): void {
   typingMaxTimers.clear()
 }
 
-process.on('SIGINT', () => { stopAllTyping(); process.exit(0) })
-process.on('SIGTERM', () => { stopAllTyping(); process.exit(0) })
+
+let shuttingDown = false
+async function gracefulShutdown(): Promise<void> {
+  if (shuttingDown) return
+  shuttingDown = true
+  try {
+    stopAllTyping()
+    if (persistLastSeen) await persistLastSeen.flush()
+    await client.destroy()
+  } catch (err) {
+    process.stderr.write(`discord: graceful shutdown error: ${err}\n`)
+  }
+  process.exit(0)
+}
+
+process.on('SIGINT', () => { void gracefulShutdown() })
+process.on('SIGTERM', () => { void gracefulShutdown() })
 
 const STATE_DIR = process.env.DISCORD_STATE_DIR ?? join(homedir(), '.claude', 'channels', 'discord')
 const ACCESS_FILE = join(STATE_DIR, 'access.json')
@@ -779,18 +794,8 @@ await mcp.connect(new StdioServerTransport())
 
 // When Claude Code closes the MCP connection, stdin gets EOF. Without this
 // the gateway stays connected as a zombie holding resources.
-let shuttingDown = false
-function shutdown(): void {
-  if (shuttingDown) return
-  shuttingDown = true
-  process.stderr.write('discord channel: shutting down\n')
-  setTimeout(() => process.exit(0), 2000)
-  void Promise.resolve(client.destroy()).finally(() => process.exit(0))
-}
-process.stdin.on('end', shutdown)
-process.stdin.on('close', shutdown)
-process.on('SIGTERM', shutdown)
-process.on('SIGINT', shutdown)
+process.stdin.on('end', () => { void gracefulShutdown() })
+process.stdin.on('close', () => { void gracefulShutdown() })
 
 client.on('error', err => {
   process.stderr.write(`discord channel: client error: ${err}\n`)
@@ -880,6 +885,20 @@ async function handleInbound(msg: Message): Promise<void> {
   }
 
   const chat_id = msg.channelId
+
+  // === Last-seen 更新（gap recovery 用、fork 追加）===
+  // gate() を通過したメッセージは処理対象として last_seen に記録。
+  // drop / pair は早期 return しているのでここには来ない。
+  const isNewChannel = !lastSeen.channels[chat_id]
+  lastSeen.channels[chat_id] = {
+    last_seen_id: msg.id,
+    last_seen_ts: new Date().toISOString(),
+  }
+  if (isNewChannel) {
+    knownChannelIds.add(chat_id)
+    process.stderr.write(`discord: learned new channel ${chat_id}\n`)
+  }
+  persistLastSeen?.(lastSeen)
 
   if (msg.channel.type === ChannelType.DM) {
     dmChannelUsers.set(chat_id, msg.author.id)
