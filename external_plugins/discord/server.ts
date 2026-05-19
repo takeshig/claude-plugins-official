@@ -973,8 +973,34 @@ async function initializeAllUnknownChannels(): Promise<void> {
 }
 
 async function runGapRecovery(): Promise<void> {
-  // T8 で本実装。今は stub。
-  process.stderr.write(`discord: runGapRecovery() stub — to be implemented in next task\n`)
+  for (const [chId, state] of Object.entries(lastSeen.channels)) {
+    // sentinel '0' は空チャンネル初期化時のマーカー。過去全 fetch を防ぐため skip。
+    // 次回 messageCreate で正しい ID に更新される。
+    if (state.last_seen_id === '0') continue
+    try {
+      const ch = await client.channels.fetch(chId)
+      if (!ch || !ch.isTextBased()) continue
+      const fetched = await ch.messages.fetch({ after: state.last_seen_id, limit: 100 })
+      if (fetched.size === 0) continue
+      // fetch は新しい順 → reverse で時系列順に処理
+      const ordered = [...fetched.values()].reverse()
+      process.stderr.write(`discord: gap recovery for channel ${chId}: ${ordered.length} messages\n`)
+      for (const m of ordered) {
+        await handleInbound(m)
+      }
+      if (fetched.size === 100) {
+        try {
+          if ('send' in ch && typeof ch.send === 'function') {
+            await ch.send('⚠️ 切断中のメッセージが100件超ありました。最新100件のみ処理しました。')
+          }
+        } catch (err) {
+          process.stderr.write(`discord: gap recovery overflow notice failed: ${err}\n`)
+        }
+      }
+    } catch (err) {
+      process.stderr.write(`discord: gap recovery for ${chId} failed: ${err}\n`)
+    }
+  }
 }
 
 client.on('ready', async c => {
